@@ -1,25 +1,73 @@
-# 딥러닝 기반 네트워크 침입 탐지 (CIC-IDS2017)
+# Rare Attack NIDS: 희귀 공격 클래스 불균형 분석
 
-Random Forest(베이스라인)와 MLP, 1D-CNN, Autoencoder를 비교하고, Streamlit으로 실시간 탐지 데모를 보여주는 프로젝트입니다. NVIDIA GPU(CUDA 버전 PyTorch)가 있으면 딥러닝 모델을 **자동으로 GPU로 학습**하고, 없으면 CPU로 돌아갑니다 (`config.py`의 `DEVICE`로 고정 가능).
+**네트워크 침입 탐지(NIDS)에서 데이터가 적은 희귀 공격을 얼마나 잡을 수 있는가?**
+
+IoT 침입 탐지 데이터셋 **CICIoT2023**(34클래스: 정상 + 공격 33종)에서, 학습 데이터의 1%도 안 되는 **희귀 공격 7종**(Backdoor Malware, Browser Hijacking, Command Injection, Ping Sweep, SQL Injection, Uploading Attack, XSS)을 중심으로 불균형 완화 기법, 모델 구조, 데이터 양의 효과를 비교한 프로젝트입니다. Random Forest, MLP, 1D-CNN, Autoencoder, FT-Transformer, XGBoost를 같은 test 세트(90,577 플로우)에서 평가했고, Streamlit 실시간 탐지 데모도 함께 들어 있습니다.
+
+## 주요 결과
+
+| 질문 | 결과 |
+|---|---|
+| 전체 성능은 좋은데 희귀 공격은? | RF Macro-F1 0.648, 그러나 희귀 공격 F1은 **0.18** 수준 (흔한 DDoS 계열은 0.99) |
+| 클래스 가중치 효과는? | 희귀 F1 0.177 → **0.233** (+ 검증 세트로 정한 클래스별 판정 기준) |
+| SMOTE, 언더샘플링은? | 가중치만 쓴 경우(0.223)보다 F1이 오히려 하락 (SMOTE 0.195, 언더샘플링 0.172). 언더샘플링은 오탐률이 **35%**까지 상승 |
+| 모델을 키우면? (FT-Transformer) | 같은 오탐률 5%에서 희귀 공격 경보율 RF 59~61% vs FT 62.5%. **모델 차이는 작음** |
+| 진짜 데이터 vs 합성(SMOTE) 데이터 | 희귀 데이터 1/3에서 같은 개수만큼 늘렸을 때, 진짜 데이터는 탐지율 +4.4%p, SMOTE는 +1.5%p (오탐률 5%) |
+| 피처 엔지니어링은? | 도메인 피처 19개를 추가해도 희귀 F1은 개선되지 않음 |
+
+> 결론: 희귀 공격 탐지의 병목은 모델 구조가 아니라 **진짜 학습 데이터의 양**이며, 불균형 기법의 효과는 대부분 오탐률을 올리는 대가로 얻는 것이다. 그래서 모델 비교는 **같은 오탐률 기준**으로 해야 공정하다.
+
+자세한 수치와 그래프: [`results/ciciot2023_34/`](results/ciciot2023_34/) 아래 각 실험 폴더의 `summary.md`
+
+## 폴더 구조
 
 ```
-nids-cicids2017/
-├── config.py              ← 실험 설정 (샘플 수, 에폭, 제거 컬럼 등)
-├── run_all.py             ← 전체 파이프라인 한 번에 실행
+rare-attack-nids/
+├── config.py              ← 실험 설정 (데이터셋 선택, 샘플 수, 에폭 등)
+├── run_all.py             ← 기본 파이프라인 한 번에 실행
 ├── app.py                 ← Streamlit 실시간 탐지 데모
 ├── src/
 │   ├── preprocess.py      ← 전처리 (누수 제거, 정제, 샘플링, 분할, 스케일링)
-│   ├── models.py          ← MLP / 1D-CNN / Autoencoder
-│   ├── train_rf.py        ← Random Forest 베이스라인
-│   ├── train_nn.py        ← MLP, 1D-CNN 학습
-│   ├── train_ae.py        ← Autoencoder (정상만 학습하는 이상 탐지)
-│   ├── evaluate.py        ← 비교표 + 발표용 그래프 생성
-│   ├── inference.py       ← 학습된 모델 로드/예측
-│   └── plot_style.py      ← 그래프 스타일
-├── tools/make_dummy_data.py  ← 실제 데이터 없이 동작 확인용 가짜 데이터
-├── data/raw/              ← 여기에 CIC-IDS2017 CSV 8개를 넣는다
-└── results/               ← 실행 후 생성: 비교표, summary.md, figures/
+│   ├── models.py          ← MLP / 1D-CNN / Autoencoder / FT-Transformer
+│   ├── train_rf.py, train_nn.py, train_ae.py   ← 기본 모델 학습
+│   ├── evaluate.py        ← 비교표 + 그래프 생성
+│   ├── features.py        ← 도메인 지식 피처
+│   ├── exp_imbalance.py   ← 불균형 완화 (가중치, SMOTE, 언더샘플링, Focal loss)
+│   ├── exp_operating.py   ← 같은 오탐률에서 모델 비교
+│   ├── exp_realdata.py    ← 진짜 데이터 vs SMOTE
+│   ├── exp_transformer.py ← FT-Transformer
+│   ├── exp_fe.py          ← 피처 엔지니어링
+│   ├── exp_data_size.py, exp_improve.py        ← 데이터 양, 단계별 개선
+│   └── exp_port.py, exp_zeroday.py             ← CIC-IDS2017 포트·제로데이 실험
+├── tools/                 ← 클래스 리포트, 가짜 데이터 생성
+├── data/                  ← 데이터셋 (저장소에 포함 안 됨)
+└── results/
+    ├── ciciot2023_34/     ← 메인 결과 (34클래스)
+    ├── ciciot2023_8/      ← 8클래스(공격 범주) 결과
+    └── (루트)             ← 초기 CIC-IDS2017 결과
 ```
+
+## CICIoT2023로 실행하기
+
+1. [CICIoT2023 공식 페이지](https://www.unb.ca/cic/datasets/iotdataset-2023.html)에서 `MERGED_CSV`의 `MergedNN.csv` 파일들을 받아 `data/ciciot2023/`에 넣습니다.
+2. 아래 순서로 실행합니다 (Linux/WSL 기준, 기본값이 CICIoT2023 34클래스).
+
+```bash
+NIDS_LEVEL=34 python -m src.preprocess
+NIDS_LEVEL=34 python -m src.train_rf
+NIDS_LEVEL=34 python -m src.exp_imbalance
+NIDS_LEVEL=34 python -m src.exp_transformer
+NIDS_LEVEL=34 python -m src.exp_operating
+NIDS_LEVEL=34 python -m src.exp_realdata
+```
+
+- 8클래스로 돌리려면 `NIDS_LEVEL=8`, 초기 CIC-IDS2017 결과는 `NIDS_DATASET=cicids2017`.
+- `exp_fe --xgb`, `exp_improve`는 `pip install xgboost`가 추가로 필요합니다.
+- NVIDIA GPU(CUDA 버전 PyTorch)가 있으면 딥러닝 모델은 자동으로 GPU로 학습합니다 (`config.py`의 `DEVICE`).
+
+---
+
+> 아래는 프로젝트 초기에 만든 **CIC-IDS2017 기본 파이프라인** 안내입니다 (설치, 데모, 포트·제로데이 실험).
 
 ---
 

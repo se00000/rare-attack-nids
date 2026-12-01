@@ -1,0 +1,34 @@
+# Python / env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# 로컬 설정
+.claude/
+
+# 데이터셋 · 학습된 모델 (용량 큼, 원본은 CIC에서 다운로드)
+data/
+models/
+*.pt
+*.joblib
+
+# 백업
+backup_cpu/
+backup_gpu_p4/
+backup_gpu_p8/
+backup_ciciot_10files/
+
+# 결과: 그림·csv·md는 올리고, 예측값·로그는 제외
+results/**/*.npz
+results/**/*.log
+
+# 논문 (출판 전, 비공개)
+paper/
+
+# 임시 노트북
+Untitled*.ipynb
+
+# 깃허브에 안 올리는 로컬 전용 파일 (계층형 분류 실험 등)
+_local_only/

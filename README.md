@@ -38,6 +38,7 @@ rare-attack-nids/
 │   ├── exp_transformer.py ← FT-Transformer
 │   ├── exp_fe.py          ← 피처 엔지니어링
 │   ├── exp_data_size.py, exp_improve.py        ← 데이터 양, 단계별 개선
+│   ├── exp_hierarchical.py ← 계층형 분류 (범주 → 세부 공격)
 │   └── exp_port.py, exp_zeroday.py             ← CIC-IDS2017 포트·제로데이 실험
 ├── tools/                 ← 클래스 리포트, 가짜 데이터 생성
 ├── data/                  ← 데이터셋 (저장소에 포함 안 됨)

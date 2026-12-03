@@ -1,25 +1,277 @@
 # Rare Attack NIDS: 희귀 공격 클래스 불균형 분석
 
-**네트워크 침입 탐지(NIDS)에서 데이터가 적은 희귀 공격을 얼마나 잡을 수 있는가?**
+**네트워크 침입 탐지(NIDS)에서, 학습 데이터가 거의 없는 희귀 공격을 얼마나 잡을 수 있는가?**
 
-IoT 침입 탐지 데이터셋 **CICIoT2023**(34클래스: 정상 + 공격 33종)에서, 학습 데이터의 1%도 안 되는 **희귀 공격 7종**(Backdoor Malware, Browser Hijacking, Command Injection, Ping Sweep, SQL Injection, Uploading Attack, XSS)을 중심으로 불균형 완화 기법, 모델 구조, 데이터 양의 효과를 비교한 프로젝트입니다. Random Forest, MLP, 1D-CNN, Autoencoder, FT-Transformer, XGBoost를 같은 test 세트(90,577 플로우)에서 평가했고, Streamlit 실시간 탐지 데모도 함께 들어 있습니다.
+IoT 침입 탐지 데이터셋 **CICIoT2023**(정상 + 공격 33종, 34클래스)에서 학습 데이터의 1%도 안 되는 **희귀 공격 7종**에 초점을 맞춰, 불균형 완화 기법, 모델 구조, 데이터 양이 희귀 공격 탐지에 주는 효과를 같은 test 세트(90,577 플로우)에서 비교했습니다.
 
-## 주요 결과
+> **핵심 결론**
+> 1. 불균형 기법(가중치, SMOTE, 언더샘플링)의 효과는 대부분 **오탐률을 올린 대가**다. 오탐률을 맞추면 차이가 크게 줄어든다.
+> 2. 같은 오탐률에서 비교하면 RF, MLP, FT-Transformer의 희귀 공격 경보율 차이는 **수 %p 이내**다.
+> 3. 희귀 공격 탐지를 올린 것은 모델이 아니라 **진짜 학습 데이터**였다. 같은 개수라도 진짜 데이터가 SMOTE 합성 데이터보다 효과가 컸다 (오탐률 5%에서 약 3배).
+
+| 목차 | |
+|---|---|
+| [1. 연구 주제 및 문제 정의](#1-연구-주제-및-문제-정의) | 왜 희귀 공격인가, 연구 질문 |
+| [2. 연구 수행 과정 및 논리 타당성](#2-연구-수행-과정-및-논리-타당성) | 전처리, 공정 비교 원칙, 실험 흐름 |
+| [3. 생성형 AI 활용 및 결과 검증](#3-생성형-ai-활용-및-결과-검증) | AI를 어디에 썼고, 결과를 어떻게 검증했나 |
+| [4. 연구 결과](#4-연구-결과) | 실험별 결과와 그래프 |
+| [5. 현장 적용](#5-현장-적용) | 보안관제 환경에서의 운영 방안 |
+| [6. 한계와 향후 연구](#6-한계와-향후-연구) | |
+| [7. 실행 방법](#7-실행-방법) | 설치, 실험 재현, 데모 |
+
+---
+
+## 1. 연구 주제 및 문제 정의
+
+### 배경: 전체 성능이 높아도 희귀 공격은 놓친다
+
+침입 탐지 모델은 보통 정확도나 Macro-F1로 평가합니다. 하지만 데이터의 대부분을 차지하는 DDoS 같은 대량 공격은 F1이 0.99에 가까운 반면, **웹 공격·백도어처럼 샘플이 적은 공격은 F1이 0.1~0.4**에 그칩니다. 대량 공격은 트래픽만 봐도 티가 나지만, 희귀 공격은 실제 침투의 시작점인 경우가 많아 놓치면 피해가 더 큽니다.
+
+### 데이터: CICIoT2023
+
+- IoT 기기 105대 환경에서 수집된 공개 데이터셋 (캐나다 사이버보안연구소, CIC)
+- 34클래스 (정상 + 공격 33종), 피처 37개 (상수·중복 컬럼 제거 후)
+- 중복·모순 행 제거 후 층화 분할: **train 422,689 / val 90,577 / test 90,577** (70/15/15)
+- 가장 많은 클래스와 가장 적은 클래스의 차이: **169배**
+
+**희귀 공격 7종** (train 비중 1% 미만)
+
+| 클래스 | 종류 | train 행 수 | train 비중 | test 행 수 |
+|---|---|---|---|---|
+| UPLOADING_ATTACK | 웹 (악성 파일 업로드) | 415 | 0.10% | 89 |
+| RECON-PINGSWEEP | 정찰 | 758 | 0.18% | 163 |
+| BACKDOOR_MALWARE | 웹 (백도어) | 1,076 | 0.25% | 231 |
+| XSS | 웹 | 1,265 | 0.30% | 271 |
+| COMMANDINJECTION | 웹 | 1,768 | 0.42% | 379 |
+| SQLINJECTION | 웹 | 1,789 | 0.42% | 383 |
+| BROWSERHIJACKING | 웹 | 1,897 | 0.45% | 407 |
+
+### 연구 질문
+
+| | 질문 | 실험 |
+|---|---|---|
+| RQ1 | 불균형 완화 기법은 희귀 공격 탐지를 개선하는가? | 클래스 가중치, SMOTE, 언더샘플링, Focal loss |
+| RQ2 | 모델 비교는 공정한가? 같은 오탐률에서 비교하면 어떻게 되나? | 운영 지점(오탐률 1·5·10%) 분석 |
+| RQ3 | 더 큰 모델(Transformer)은 도움이 되는가? | FT-Transformer |
+| RQ4 | 합성 데이터와 진짜 데이터는 효과가 같은가? | 진짜 데이터 양 조절 vs SMOTE |
+| 추가 | 피처나 분류 구조를 바꾸면? | 피처 엔지니어링, 계층형 분류 |
+
+---
+
+## 2. 연구 수행 과정 및 논리 타당성
+
+### 전처리
+
+| 단계 | 내용 | 이유 |
+|---|---|---|
+| 중복·모순 행 제거 | 같은 행, 그리고 피처가 같은데 라벨이 다른 행 제거 | 같은 행이 train과 test에 동시에 들어가 성능이 부풀려지는 것 방지 |
+| 상수·중복 컬럼 제거 | 값이 하나뿐이거나 다른 컬럼과 완전히 같은 컬럼 제거 | 의미 없는 피처 제거 |
+| 클래스 상한 | 정상 100,000, 그 외 20,000행까지만 사용 | 대량 공격이 학습을 지배하지 않도록 (희귀 클래스는 전부 사용) |
+| signed-log + 표준화 | 0~10⁹ 범위 값을 압축한 뒤 표준화 | 신경망 학습 안정화 |
+| **train으로만 fit** | 스케일러, 상수 컬럼 판정, SMOTE·언더샘플링은 train에만 적용 | test 정보가 학습에 새지 않도록 |
+
+### 공정한 비교를 위한 원칙
+
+모든 실험에 아래 원칙을 똑같이 적용했습니다.
+
+1. **같은 test 세트**: 모든 실험이 같은 90,577행으로 평가합니다. 실험끼리 숫자를 바로 비교할 수 있습니다.
+2. **판정 기준은 검증 세트로만**: 임계값과 클래스별 판정 기준(bias)은 val에서 정하고 test에 그대로 적용합니다.
+3. **시드 3개 평균 ± 표준편차**: 한 번 돌린 결과가 우연인지 확인합니다.
+4. **부트스트랩 95% 신뢰구간**: 두 방법의 차이를 test 부트스트랩 1,000회로 검정합니다. 신뢰구간이 0을 포함하면 "차이 없음"으로 봅니다.
+5. **같은 오탐률에서 비교**: 기법마다 오탐률이 다르면 탐지율을 비교할 수 없으므로, 오탐률을 1·5·10%로 맞춘 뒤 탐지율을 비교합니다.
+
+### 실험 흐름
+
+각 실험은 앞 실험의 결과에서 나온 질문에 답하도록 이어집니다.
+
+```
+① 기준 모델 (RF, MLP, 1D-CNN, AE)
+   → 전체 Macro-F1 0.65인데 희귀 공격 F1은 0.18. 희귀 공격이 문제다
+② 불균형 완화 기법 (RQ1)
+   → 가중치는 효과가 있지만, 기법마다 오탐률이 6%~37%로 제각각이라 공정한 비교가 안 된다
+③ 운영 지점 분석 (RQ2): 오탐률을 맞춰서 다시 비교
+   → 같은 오탐률에서는 모델·기법 차이가 수 %p 이내. 모델이 병목이 아닐 수 있다
+④ FT-Transformer (RQ3): 정말 모델 문제가 아닌지, 더 큰 모델로 확인
+   → 소폭 개선(+3~4%p)에 그침
+⑤ 진짜 데이터 vs SMOTE (RQ4): 그렇다면 데이터가 병목인가?
+   → 진짜 데이터는 효과가 있고, 같은 개수의 합성 데이터는 효과가 훨씬 작음
+⑥ 피처 엔지니어링, 계층형 분류: 다른 방향도 확인
+   → 둘 다 개선 없음 (실패한 결과도 그대로 보고)
+```
+
+---
+
+## 3. 생성형 AI 활용 및 결과 검증
+
+### 활용한 곳
+
+이 프로젝트는 AI 코딩 에이전트인 **Claude Code**를 연구 보조 도구로 활용했습니다.
+
+| 단계 | 활용 내용 |
+|---|---|
+| 구현 | 전처리 파이프라인, 모델(MLP, 1D-CNN, AE, FT-Transformer), 실험 스크립트 작성 |
+| 실험 설계 | 비교 조건 구성, 시드 반복과 부트스트랩 신뢰구간 같은 검증 방법 반영 |
+| 분석 | 실험 결과 요약(`summary.md`), 그래프 생성, 클래스별 결과 정리 |
+| 문서화 | README와 결과 보고 정리 |
+| 환경 | WSL + GPU 학습 환경 구성 |
+
+### AI 결과를 그대로 믿지 않기 위한 검증
+
+생성형 AI가 만든 코드와 해석은 그럴듯해 보여도 틀릴 수 있습니다. 그래서 다음과 같이 검증했습니다.
+
+| 검증 | 방법 | 확인한 것 |
+|---|---|---|
+| 동작 검증 | 가짜 데이터(`tools/make_dummy_data.py`)로 전체 파이프라인을 먼저 실행 | 코드 오류를 실제 데이터 실험 전에 발견 |
+| 데이터 누수 검증 | 중복·모순 행 제거, train으로만 fit, 판정 기준은 val로만 결정 | test 정보가 학습에 새지 않음 |
+| 지름길 학습 검증 | 포트 번호를 넣고 빼는 실험 (CIC-IDS2017) | 포트를 넣으면 F1이 오르지만, 공격자가 포트를 바꾸면 RF Macro-F1이 0.984 → 0.825로 급락. 포트는 "진짜 실력"이 아니므로 제외 |
+| 통계 검증 | 시드 3개, 부트스트랩 95% 신뢰구간 | 예: 같은 오탐률 5%에서 MLP와 RF(클래스 가중치)의 차이는 −0.8%p, 신뢰구간 [−2.5, +0.7] → 유의한 차이 아님 |
+| 결과 자동 기록 | 결과 표(`summary.md`, `metrics.csv`)는 사람이 옮겨 적지 않고 실험 코드가 예측값에서 직접 생성 | 수치를 옮기다 생기는 실수 방지, 누구나 재실행으로 확인 가능 |
+| 부정적 결과 보고 | 기대와 다른 결과도 숨기지 않음 | SMOTE 하락, 피처 엔지니어링 효과 없음, 계층형 분류 하락 |
+
+---
+
+## 4. 연구 결과
+
+### 결과 요약
 
 | 질문 | 결과 |
 |---|---|
-| 전체 성능은 좋은데 희귀 공격은? | RF Macro-F1 0.648, 그러나 희귀 공격 F1은 **0.18** 수준 (흔한 DDoS 계열은 0.99) |
-| 클래스 가중치 효과는? | 희귀 F1 0.177 → **0.233** (+ 검증 세트로 정한 클래스별 판정 기준) |
-| SMOTE, 언더샘플링은? | 가중치만 쓴 경우(0.223)보다 F1이 오히려 하락 (SMOTE 0.195, 언더샘플링 0.172). 언더샘플링은 오탐률이 **35%**까지 상승 |
-| 모델을 키우면? (FT-Transformer) | 같은 오탐률 5%에서 희귀 공격 경보율 RF 59~61% vs FT 62.5%. **모델 차이는 작음** |
-| 진짜 데이터 vs 합성(SMOTE) 데이터 | 희귀 데이터 1/3에서 같은 개수만큼 늘렸을 때, 진짜 데이터는 탐지율 +4.4%p, SMOTE는 +1.5%p (오탐률 5%) |
-| 피처 엔지니어링은? | 도메인 피처 19개를 추가해도 희귀 F1은 개선되지 않음 |
+| 기준 성능 | RF Macro-F1 0.648, 희귀 공격 F1 **0.177** (흔한 DDoS 계열은 0.99) |
+| RQ1 클래스 가중치 | 희귀 F1 0.177 → **0.233** (+ 검증 세트로 정한 클래스별 판정 기준) |
+| RQ1 SMOTE, 언더샘플링 | 가중치만 쓴 경우(0.223)보다 F1 하락 (SMOTE 0.195, 언더샘플링 0.172). 언더샘플링은 오탐률 **35%** |
+| RQ2 같은 오탐률 5% | 희귀 공격 경보율 RF 59~61%, MLP 58%, FT-Transformer 62.5%. **차이 작음** |
+| RQ3 FT-Transformer | RF 대비 +3~4%p (95% CI가 0을 넘음), 단 학습 시간 725초 vs RF 15초 |
+| RQ4 진짜 vs SMOTE | 희귀 데이터 1/3에서 같은 개수만큼 늘렸을 때 진짜 데이터 **+4.4%p**, SMOTE **+1.5%p** (오탐률 5%) |
+| 피처 엔지니어링 | 도메인 피처 19개 추가 → 희귀 F1 0.223 → 0.219, 개선 없음 |
+| 계층형 분류 | 범주 → 세부 공격 2단계 분류 → Macro-F1 0.648 → 0.638, 개선 없음 |
 
-> 결론: 희귀 공격 탐지의 병목은 모델 구조가 아니라 **진짜 학습 데이터의 양**이며, 불균형 기법의 효과는 대부분 오탐률을 올리는 대가로 얻는 것이다. 그래서 모델 비교는 **같은 오탐률 기준**으로 해야 공정하다.
+### RQ1. 불균형 기법의 효과는 오탐률과 맞바꾼 것
 
-자세한 수치와 그래프: [`results/ciciot2023_34/`](results/ciciot2023_34/) 아래 각 실험 폴더의 `summary.md`
+![불균형 기법별 희귀 공격 경보율과 오탐률](results/ciciot2023_34/imbalance_experiment/figures/imb_01_tradeoff.png)
 
-## 폴더 구조
+왼쪽 그래프에서 기법들이 대체로 **오른쪽 위 대각선**에 놓입니다. 희귀 공격을 더 잡는 기법은 정상 트래픽도 그만큼 더 공격으로 오인합니다. 언더샘플링(R3, R4)은 경보율 92%를 얻지만 오탐률이 35~37%입니다.
+
+### RQ2·RQ3. 같은 오탐률에서는 모델 차이가 작다
+
+![오탐률 5%에서 희귀 공격별 경보율](results/ciciot2023_34/operating_point/figures/op_02_rare_at_5pct.png)
+
+| 모델 | 오탐률 1% | 오탐률 5% | 오탐률 10% |
+|---|---|---|---|
+| RF, 가중치 없음 | 28.6% | 60.8% | 74.8% |
+| RF, 클래스 가중치 | 28.9% | 59.1% | 72.8% |
+| MLP, 가중 CE | 30.0% | 58.2% | 72.4% |
+| FT-Transformer | 33.0% | 62.5% | 75.9% |
+
+(희귀 공격 경보율, 시드 3개 평균. 오탐률은 검증 세트 기준으로 맞춤)
+
+### RQ4. 진짜 데이터가 합성 데이터보다 효과적
+
+![진짜 데이터 vs SMOTE](results/ciciot2023_34/realdata_experiment/figures/rd_01_real_vs_smote.png)
+
+희귀 공격의 진짜 학습 데이터를 1/3 → 2/3 → 전체로 늘리면 모든 오탐률에서 경보율이 꾸준히 오릅니다. 반면 1/3에서 SMOTE로 전체 개수까지 합성하면, 같은 개수인데도 효과가 훨씬 작습니다 (1/3 대비 향상폭: 진짜 데이터 +5.9 / +4.4 / +3.1%p, SMOTE +2.6 / +1.5 / +2.1%p, 오탐률 1 / 5 / 10%).
+
+### 자세한 결과
+
+| 실험 | 결과 폴더 |
+|---|---|
+| 기준 모델 비교 | [`results/ciciot2023_34/`](results/ciciot2023_34/) |
+| 불균형 완화 | [`imbalance_experiment/`](results/ciciot2023_34/imbalance_experiment/) |
+| 운영 지점 | [`operating_point/`](results/ciciot2023_34/operating_point/) |
+| 진짜 vs SMOTE | [`realdata_experiment/`](results/ciciot2023_34/realdata_experiment/) |
+| FT-Transformer | [`transformer_experiment/`](results/ciciot2023_34/transformer_experiment/) |
+| 피처 엔지니어링 | [`fe_experiment/`](results/ciciot2023_34/fe_experiment/) |
+| 계층형 분류 | [`hierarchical_experiment/`](results/ciciot2023_34/hierarchical_experiment/) |
+| 데이터 양 | [`data_size_experiment/`](results/ciciot2023_34/data_size_experiment/) |
+| 단계별 개선 (XGBoost, 앙상블) | [`results/ciciot2023_34_big/`](results/ciciot2023_34_big/improvement_experiment/) |
+
+각 폴더의 `summary.md`에 표와 클래스별 결과가 있습니다.
+
+---
+
+## 5. 현장 적용
+
+### 오탐률은 곧 보안관제 인력의 부담
+
+하루 정상 플로우 100만 개가 오가는 네트워크라면, 오탐률 5%는 **하루 5만 건의 잘못된 경보**입니다. 오탐률 1%로 낮춰도 1만 건이고, 이때 희귀 공격 경보율은 29~33%로 떨어집니다. 그래서 "어느 모델이 가장 좋은가"보다 **"관제팀이 감당할 수 있는 경보량에서 무엇을 얼마나 잡는가"**가 실제 운영의 질문입니다.
+
+### 운영 방안
+
+| 문제 | 방안 | 근거 |
+|---|---|---|
+| 경보량과 탐지율의 균형 | 관제팀이 처리할 수 있는 경보량에서 거꾸로 임계값을 정한다 | 운영 지점 분석 표가 바로 그 선택표 |
+| 희귀 공격 탐지 향상 | 합성 데이터보다 **실제 희귀 공격 샘플 수집**(허니팟, 모의해킹 로그, 과거 사고 기록)에 투자한다 | RQ4: 같은 개수면 진짜 데이터가 SMOTE보다 효과가 큼 (오탐률 5%에서 +4.4%p vs +1.5%p) |
+| 모델 선택 | 비슷한 성능이면 학습·추론이 빠른 RF로 시작한다 | 같은 오탐률에서 모델 차이 수 %p, RF 학습 15초 vs FT 725초 |
+| 처음 보는 공격 | 지도학습 모델에 정상만 학습한 Autoencoder를 함께 쓴다 | CIC-IDS2017 제로데이 실험: 학습 안 한 DoS를 RF는 1.3%, RF+AE는 79.6% 탐지 (오탐률 0.11% → 1.10%) |
+| 공격자의 회피 | 공격자가 쉽게 바꿀 수 있는 피처(포트 등)는 쓰지 않는다 | 포트 변경 시 RF Macro-F1 0.984 → 0.825 |
+
+### 실제 네트워크에 붙이는 구조
+
+```
+실시간 트래픽 → CICFlowMeter(플로우 피처 추출) → 전처리(학습 때 저장한 스케일러) → Detector(src/inference.py) → 경보
+```
+
+Streamlit 데모(`app.py`)에서 테스트 플로우를 흘려보내며 실시간 경보와 제로데이 탐지를 볼 수 있습니다.
+
+---
+
+## 6. 한계와 향후 연구
+
+| 한계 | 설명 | 향후 연구 |
+|---|---|---|
+| 실험실 데이터 | CICIoT2023은 통제된 환경에서 생성되어 실제 네트워크보다 단순할 수 있다 | 다른 데이터셋(CIC-IDS2018 등)이나 실제 트래픽으로 교차 검증 |
+| 랜덤 분할 | 같은 공격 세션의 플로우가 train과 test에 나뉘어 들어가 결과가 낙관적일 수 있다 | 시간·세션 기준 분할 |
+| 여전히 낮은 희귀 공격 성능 | 최선의 경우에도 희귀 공격 F1은 0.23 수준 | 실제 희귀 데이터 확보, 비용 민감 학습 |
+| 플로우 피처의 한계 | 웹 공격은 패킷 내용(페이로드)에 특징이 있는데, 플로우 통계로는 보이지 않을 수 있다 | 페이로드·HTTP 로그 등 다른 정보와 결합 |
+| 세부 클래스 구분 | 계층형 분류에서 정답 범주를 주면 Macro-F1이 0.793까지 오른다. 범주(DoS vs DDoS 등) 구분 자체가 어렵다는 뜻 | 범주 단위 경보 + 2차 정밀 분석 |
+
+---
+
+## 7. 실행 방법
+
+### 설치
+
+Python 3.10 이상.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install torch                # GPU가 없으면: pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+pip install xgboost              # exp_fe --xgb, exp_improve 에만 필요
+```
+
+NVIDIA GPU(CUDA 버전 PyTorch)가 있으면 딥러닝 모델은 자동으로 GPU로 학습합니다 (`config.py`의 `DEVICE`).
+
+### CICIoT2023 실험 재현
+
+1. [CICIoT2023 공식 페이지](https://www.unb.ca/cic/datasets/iotdataset-2023.html)에서 `MERGED_CSV`의 `MergedNN.csv` 파일들을 받아 `data/ciciot2023/`에 넣습니다.
+2. 아래 순서로 실행합니다 (Linux/WSL 기준).
+
+```bash
+NIDS_LEVEL=34 python -m src.preprocess
+NIDS_LEVEL=34 python -m src.train_rf
+NIDS_LEVEL=34 python -m src.exp_imbalance
+NIDS_LEVEL=34 python -m src.exp_transformer
+NIDS_LEVEL=34 python -m src.exp_operating
+NIDS_LEVEL=34 python -m src.exp_realdata
+NIDS_LEVEL=34 python -m src.exp_fe
+NIDS_LEVEL=34 python -m src.exp_hierarchical
+```
+
+- 8클래스(공격 범주)로 돌리려면 `NIDS_LEVEL=8`
+- 초기 CIC-IDS2017 실험은 `NIDS_DATASET=cicids2017` ([부록](#부록-초기-cic-ids2017-실험) 참고)
+
+### 데모
+
+```bash
+streamlit run app.py
+```
+
+- **실시간 탐지 탭**: 모델과 시나리오를 골라 ▶를 누르면 테스트 플로우가 흘러가면서 경보가 뜹니다.
+- **제로데이 대결 탭**: 학습하지 않은 공격에 대해 RF와 RF + AE 하이브리드를 나란히 비교합니다 (`python -m src.exp_zeroday` 먼저 실행).
+- **모델 성능 결과 탭**: 그래프와 비교표를 보여줍니다.
+
+### 폴더 구조
 
 ```
 rare-attack-nids/
@@ -31,14 +283,15 @@ rare-attack-nids/
 │   ├── models.py          ← MLP / 1D-CNN / Autoencoder / FT-Transformer
 │   ├── train_rf.py, train_nn.py, train_ae.py   ← 기본 모델 학습
 │   ├── evaluate.py        ← 비교표 + 그래프 생성
+│   ├── inference.py       ← 학습된 모델 로드/예측 (Detector)
 │   ├── features.py        ← 도메인 지식 피처
-│   ├── exp_imbalance.py   ← 불균형 완화 (가중치, SMOTE, 언더샘플링, Focal loss)
-│   ├── exp_operating.py   ← 같은 오탐률에서 모델 비교
-│   ├── exp_realdata.py    ← 진짜 데이터 vs SMOTE
-│   ├── exp_transformer.py ← FT-Transformer
+│   ├── exp_imbalance.py   ← RQ1 불균형 완화
+│   ├── exp_operating.py   ← RQ2 같은 오탐률에서 비교
+│   ├── exp_transformer.py ← RQ3 FT-Transformer
+│   ├── exp_realdata.py    ← RQ4 진짜 데이터 vs SMOTE
 │   ├── exp_fe.py          ← 피처 엔지니어링
+│   ├── exp_hierarchical.py ← 계층형 분류
 │   ├── exp_data_size.py, exp_improve.py        ← 데이터 양, 단계별 개선
-│   ├── exp_hierarchical.py ← 계층형 분류 (범주 → 세부 공격)
 │   └── exp_port.py, exp_zeroday.py             ← CIC-IDS2017 포트·제로데이 실험
 ├── tools/                 ← 클래스 리포트, 가짜 데이터 생성
 ├── data/                  ← 데이터셋 (저장소에 포함 안 됨)
@@ -48,204 +301,22 @@ rare-attack-nids/
     └── (루트)             ← 초기 CIC-IDS2017 결과
 ```
 
-## CICIoT2023로 실행하기
-
-1. [CICIoT2023 공식 페이지](https://www.unb.ca/cic/datasets/iotdataset-2023.html)에서 `MERGED_CSV`의 `MergedNN.csv` 파일들을 받아 `data/ciciot2023/`에 넣습니다.
-2. 아래 순서로 실행합니다 (Linux/WSL 기준, 기본값이 CICIoT2023 34클래스).
-
-```bash
-NIDS_LEVEL=34 python -m src.preprocess
-NIDS_LEVEL=34 python -m src.train_rf
-NIDS_LEVEL=34 python -m src.exp_imbalance
-NIDS_LEVEL=34 python -m src.exp_transformer
-NIDS_LEVEL=34 python -m src.exp_operating
-NIDS_LEVEL=34 python -m src.exp_realdata
-```
-
-- 8클래스로 돌리려면 `NIDS_LEVEL=8`, 초기 CIC-IDS2017 결과는 `NIDS_DATASET=cicids2017`.
-- `exp_fe --xgb`, `exp_improve`는 `pip install xgboost`가 추가로 필요합니다.
-- NVIDIA GPU(CUDA 버전 PyTorch)가 있으면 딥러닝 모델은 자동으로 GPU로 학습합니다 (`config.py`의 `DEVICE`).
-
 ---
 
-> 아래는 프로젝트 초기에 만든 **CIC-IDS2017 기본 파이프라인** 안내입니다 (설치, 데모, 포트·제로데이 실험).
+## 부록: 초기 CIC-IDS2017 실험
 
----
+프로젝트 초기에는 CIC-IDS2017(공격 7범주)로 파이프라인을 만들었습니다. 이 데이터셋에서는 RF Macro-F1이 0.977로 너무 쉬워서, 더 어렵고 불균형이 심한 CICIoT2023 34클래스로 옮겨 희귀 공격 문제에 집중했습니다.
 
-## 1. 설치
+| 실험 | 질문 | 결과 | 결과 폴더 |
+|---|---|---|---|
+| 기준 모델 | RF, MLP, 1D-CNN, AE 비교 | RF Macro-F1 0.977, 오탐률 0.20% | [`results/`](results/) |
+| 포트 실험 | 포트 번호를 피처로 쓰면 진짜 실력인가? | 포트 포함 시 0.984로 오르지만, 공격자가 포트를 바꾸면 0.825로 하락 | [`results/port_experiment/`](results/port_experiment/) |
+| 제로데이 | 학습하지 않은 공격도 잡나? | 지도학습만으로는 거의 못 잡음 (DoS 1.3%). RF + AE 하이브리드는 79.6% | [`results/zeroday_experiment/`](results/zeroday_experiment/) |
 
-Python 3.10 이상.
-
-```bash
-python -m venv .venv
-```
-
-```bash
-.venv\Scripts\activate
-```
+CIC-IDS2017 데이터는 [공식 페이지](https://www.unb.ca/cic/datasets/ids-2017.html)의 `MachineLearningCSV.zip` CSV 8개를 `data/raw/`에 넣고 아래처럼 실행합니다.
 
 ```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+NIDS_DATASET=cicids2017 python run_all.py
+NIDS_DATASET=cicids2017 python -m src.exp_port
+NIDS_DATASET=cicids2017 python -m src.exp_zeroday
 ```
-
-```bash
-pip install -r requirements.txt
-```
-
-## 2. 데이터 준비
-
-1. [CIC-IDS2017 공식 페이지](https://www.unb.ca/cic/datasets/ids-2017.html)에서 정보를 입력하고 다운로드 페이지로 이동합니다.
-2. `CSVs/MachineLearningCSV.zip`을 받습니다 (약 230MB, 압축 해제 시 약 1.1GB).
-3. 압축을 풀어서 나온 **CSV 8개**를 `data/raw/`에 넣습니다.
-
-```
-data/raw/
-  Monday-WorkingHours.pcap_ISCX.csv
-  Tuesday-WorkingHours.pcap_ISCX.csv
-  Wednesday-workingHours.pcap_ISCX.csv
-  Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv
-  Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv
-  Friday-WorkingHours-Morning.pcap_ISCX.csv
-  Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv
-  Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv
-```
-
-> `GeneratedLabelledFlows.zip`(IP, Timestamp 포함 버전)도 그대로 동작합니다. 누수 컬럼은 자동으로 제거됩니다.
-
-## 3. 실행
-
-### 먼저 가짜 데이터로 동작 확인 (1~2분)
-
-```bash
-python run_all.py --dummy
-```
-
-모든 단계가 오류 없이 끝나면 환경 설정이 된 것입니다. **이때 나오는 성능 수치는 의미가 없습니다.**
-
-### 실제 데이터로 전체 실행
-
-```bash
-python run_all.py
-```
-
-단계별로 따로 돌리려면:
-
-```bash
-python -m src.preprocess
-python -m src.train_rf
-python -m src.train_nn --model mlp
-python -m src.train_nn --model cnn
-python -m src.train_ae
-python -m src.evaluate
-```
-
-CPU 예상 소요 시간 (8코어 이상 노트북 기준, 대략적인 값):
-
-| 단계 | 시간 |
-|---|---|
-| 전처리 | 2~5분 |
-| Random Forest | 1~3분 |
-| MLP | 5~10분 |
-| 1D-CNN | 15~30분 (시간이 없으면 `--skip-cnn`) |
-| Autoencoder | 3~8분 |
-
-더 빨리 돌리고 싶으면 `config.py`에서 `MAX_PER_CLASS`, `DEFAULT_MAX_PER_CLASS`를 줄이세요.
-
-### 데모 실행
-
-```bash
-streamlit run app.py
-```
-
-- **실시간 탐지 탭**: 모델과 시나리오를 골라 ▶를 누르면 테스트 플로우가 흘러가면서 경보가 뜹니다.
-  - 추천 시나리오: **다단계 공격 (PortScan → BruteForce → DoS)**. 정찰, 침투, 서비스 마비로 이어지는 실제 공격 흐름입니다.
-  - 모델 목록의 **RF + AE 하이브리드**는 RF와 Autoencoder 중 하나라도 공격이라고 하면 경보합니다 (AE 임계값은 `config.py`의 `HYBRID_AE_PERCENTILE`).
-- **제로데이 대결 탭**: 어떤 공격(기본 DoS)을 학습하지 않은 RF와, 같은 RF + AE 하이브리드를 나란히 재생합니다. `python -m src.exp_zeroday`를 먼저 실행해야 합니다 (`models/zeroday/`에 모델 저장).
-  - 추천 장면: **DoS** 선택 → RF는 약 2%만 잡고, 하이브리드는 약 78%를 잡습니다.
-- **모델 성능 결과 탭**: `results/figures/`의 그래프와 비교표, 제로데이·포트 실험 그래프를 보여줍니다.
-
----
-
-## 4. 설계 포인트
-
-| 항목 | 내용 | 왜 중요한가 |
-|---|---|---|
-| **누수 컬럼 제거** | IP, 포트, Timestamp, Flow ID 제거 | 모델이 공격 패턴 대신 공격자 IP나 시간을 외우는 것을 방지 |
-| **중복/모순 행 제거** | 같은 행이 train과 test에 동시에 들어가는 것 방지 | 성능 부풀림 방지 |
-| **라벨 그룹화** | 15종 → 7개 (DoS 4종 통합 등), Infiltration·Heartbleed 제외 | 샘플이 수십 개뿐인 클래스는 의미 있는 평가가 불가능 |
-| **signed-log 변환** | 0~10⁹ 범위 피처 압축 후 표준화 | 신경망 학습 안정화 |
-| **train으로만 fit** | 스케일러와 상수 컬럼 판정은 train 기준 | test 정보 누설 방지 |
-| **클래스 가중치** | 소수 클래스에 더 큰 손실 가중치 | Bot, WebAttack 탐지율 향상 |
-| **Macro-F1로 조기 종료** | Accuracy 대신 사용 | 데이터 대부분이 정상이라 Accuracy는 의미가 거의 없음 |
-| **Autoencoder** | 정상만 학습, 공격 라벨 미사용 | 처음 보는 공격(제로데이)도 탐지할 수 있음을 보여줌 |
-
-> **분할 방식 참고**: CIC-IDS2017은 요일마다 공격 종류가 달라서 날짜 기준으로 나누면 테스트에만 존재하는 공격이 생겨 다중 분류가 불가능합니다. 그래서 중복을 제거한 뒤 **층화 랜덤 분할**을 사용했습니다. 이 점은 한계로 남습니다.
-
-## 5. 결과물 (`results/`)
-
-| 파일 | 내용 |
-|---|---|
-| `figures/01_class_distribution.png` | 데이터셋 소개, 불균형 문제 |
-| `figures/02_model_comparison.png` | **핵심 결과**: 모델별 F1, 오탐률, 속도 |
-| `figures/03_confusion_*.png` | 어떤 공격끼리 헷갈리는지 |
-| `figures/04_per_class_f1.png` | 소수 클래스 성능 (한계 분석) |
-| `figures/05_learning_curves.png` | 학습이 잘 수렴했는지 |
-| `figures/06_ae_error_distribution.png` | Autoencoder 원리 설명 (정상과 공격 분포 분리) |
-| `figures/07_ae_detection_by_type.png` | 제로데이 탐지 가능성 |
-| `figures/08_feature_importance.png` | 어떤 피처가 중요한가 (해석) |
-| `summary.md` | 비교표 + 클래스별 리포트 |
-
----
-
-## 6. 포트 실험 (`src/exp_port.py`)
-
-**질문: 목적지 포트를 피처로 넣으면 성능이 오를까? 그게 진짜 실력일까?**
-
-같은 데이터에서 포트 컬럼 하나만 넣고 빼서 세 가지 조건을 비교합니다.
-
-| 조건 | 내용 |
-|---|---|
-| 포트 없음 | 기본 모델 (이미 학습한 RF, MLP 결과를 그대로 사용) |
-| 포트 포함 | 포트를 피처로 추가해서 새로 학습 |
-| 포트 포함 + 공격자가 포트 변경 | 포트 포함 모델로 평가하되, 테스트 공격 플로우의 포트를 정상 트래픽 포트(443, 80 등)로 바꿈 |
-
-'포트 없음' 모델은 포트를 보지 않으므로 공격자가 포트를 바꿔도 결과가 그대로입니다.
-
-실행 (기본 모델을 이미 학습했다면, 전처리 한 번 + 실험):
-
-```bash
-python -m src.preprocess
-python -m src.exp_port
-```
-
-- 전처리를 다시 해도 학습 데이터는 완전히 똑같이 만들어지고 `ports.npz`만 추가됩니다. 기존 모델과 결과는 그대로 유효합니다.
-- 약 5분. RF만 하려면 `python -m src.exp_port --skip-mlp` (약 1분)
-
-결과는 `results/port_experiment/`에 저장됩니다.
-
-| 파일 | 내용 |
-|---|---|
-| `summary.md` | 공격별 포트 표, 조건별 성능표, 클래스별 F1 |
-| `figures/port_01_top_port_share.png` | 공격 유형별로 포트 하나에 얼마나 몰려 있나 |
-| `figures/port_02_summary.png` | **핵심**: 세 조건의 Macro-F1, 탐지율 |
-| `figures/port_03_per_class_f1.png` | 어떤 공격이 포트에 의존했나 |
-| `figures/port_04_rf_importance.png` | 포트 포함 RF에서 포트 중요도 순위 |
-
-## 7. 제로데이 실험 (`src/exp_zeroday.py`)
-
-**질문: 학습 때 한 번도 본 적 없는 공격도 잡을 수 있을까?**
-
-공격 6종을 하나씩 train/val에서 완전히 빼고 RF, MLP를 학습한 뒤, 빠진 공격을 '공격'으로 경보하는지 봅니다 (leave-one-attack-out). Autoencoder는 원래 정상만 학습하므로 그대로 비교하고, RF와 AE 중 하나라도 경보하면 공격으로 보는 **RF + AE 하이브리드**도 함께 평가합니다.
-
-```bash
-python -m src.exp_zeroday
-```
-
-- 기본 모델(RF, AE)을 먼저 학습해 두어야 합니다. GPU 약 3분, `--skip-mlp`이면 RF만.
-- 하이브리드는 AE의 오탐이 더해져 오탐률이 오르므로, AE 임계값(검증 '정상' 오차의 백분위수)을 95~99.99로 바꿔 가며 탐지율과 오탐률의 맞교환도 함께 계산합니다.
-- 결과: `results/zeroday_experiment/` (`summary.md`, `metrics.csv`, `threshold_sweep.csv`, `figures/zd_01_detection_unseen.png`, `figures/zd_02_rf_where_unseen_went.png`, `figures/zd_03_threshold_tradeoff.png`)
-
-## 8. 확장 아이디어
-
-- **피처 줄이기**: RF 중요도 상위 20개만으로 학습해도 성능이 유지되는지 확인 (경량화).
-- **교차 데이터셋 평가**: CSE-CIC-IDS2018로 테스트 (컬럼 이름 매핑 필요).
